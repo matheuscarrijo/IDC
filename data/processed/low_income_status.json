@@ -1,18 +1,18 @@
 {
   "status": "ok",
   "motivo": "",
-  "mes_referencia": "2026-08",
+  "mes_referencia": "2026-09",
   "conciliacao": {
-    "I_scr_t1": 8.2928,
-    "I_sgs_t1": 8.0,
-    "Q_scr_t1": 24.0479,
-    "Q_sgs_t1": 24.4507,
-    "gap_I_nivel": 0.2928,
-    "gap_Q_nivel": -0.4027,
-    "gap_I_delta": 0.314,
-    "gap_Q_delta": -0.2596,
-    "gap_carteira_pct": 0.8047,
+    "I_scr_t1": 8.4204,
+    "I_sgs_t1": 8.1,
+    "Q_scr_t1": 24.1558,
+    "Q_sgs_t1": 24.4513,
+    "gap_I_nivel": 0.3204,
+    "gap_Q_nivel": -0.2955,
+    "gap_I_delta": 0.3168,
+    "gap_Q_delta": -0.082,
+    "gap_carteira_pct": 0.7188,
     "status": "alerta",
-    "status_Q": "alerta"
+    "status_Q": "ok"
   }
 }
