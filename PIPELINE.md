@@ -54,7 +54,7 @@ Run this preflight from the primary IDC checkout, where the local master templat
 ```bash
 git fetch --prune origin main || exit 1
 BASE=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}') || exit 1
-PREFLIGHT=$(git show "$BASE:scripts/prepare_monthly_update.py") || exit 1
+PREFLIGHT=$(git show "${BASE}:scripts/prepare_monthly_update.py") || exit 1
 python3 - "$BASE" <<< "$PREFLIGHT"
 ```
 
