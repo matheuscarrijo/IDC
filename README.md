@@ -328,10 +328,10 @@ As séries mostradas no relatório estão reunidas em **`idc_data.xlsx`**, aba "
 
 As figuras de I, de Q, dos componentes normalizados, do índice (completa e desde dez-2022) e dos últimos 12 meses mostram também as linhas do grupo de baixa renda (tracejadas nos componentes) quando o IDC Baixa Renda está disponível.
 
-**Relatório (`outputs/report/`):**
+**Relatórios da edição**
 
-- **`update-202611/idc-update-202611.pdf`** — nota mensal compilada e verificada; único formato da nota versionado no GitHub.
-- **`update-202611/idc-apendice-202611.pdf`** — apêndice estatístico da edição (quando o SCR.data permite gerá-lo), em documento separado da nota.
+- [Nota mensal (PDF)](outputs/report/update-202611/idc-update-202611.pdf)
+- [Apêndice estatístico (PDF)](outputs/report/update-202611/idc-apendice-202611.pdf)
 
 As fontes LaTeX, os arquivos Word editáveis da nota e do apêndice, os templates, as imagens auxiliares e a auditoria técnica de revisão são preservados apenas no ambiente local de geração.
 
