@@ -28,22 +28,7 @@ Examples:
 - Running on 2026-06-30 → period `202606`
 - Running on 2026-07-02 → period `202606`; stop if that release already exists
 
-To compute the scheduled period programmatically:
-
-```python
-from datetime import date
-
-today = date.today()
-current = today.strftime("%Y%m")
-previous_month_year = today.year if today.month > 1 else today.year - 1
-previous_month = today.month - 1 if today.month > 1 else 12
-previous = f"{previous_month_year}{previous_month:02d}"
-
-# BCB may publish the nominal month-t release in the first days of month t+1.
-period = previous if today.day <= 7 else current
-```
-
-After synchronizing local `main` with `origin/main` as described in the preflight below, check whether the release XLSX already exists under `data/raw/PERIOD/`. If it exists, stop and report that the release cycle has already succeeded. If it is missing locally, attempt to download it; an HTTP 404 means the same period should be retried on the next scheduled date.
+The preflight checks the release XLSX under `data/raw/PERIOD/` in the freshly fetched `origin/main`. If the file is present, report that the cycle is complete and stop. If it is absent, attempt the download in a new isolated checkout. An HTTP 404 means the same period should be retried on the next scheduled date.
 
 ## Python environment
 
@@ -62,55 +47,26 @@ The editable appendix also requires the `pandoc` executable on `PATH`, to conver
 
 ## Step-by-step commands
 
-All commands must be run from the repository root (`/Users/matheuslopescarrijo/Documents/Git/IDC`).
+### 0. Fetch `main` and prepare an isolated worktree
 
-### 0. Synchronize local `main`
-
-Before calculating the release period, checking for local release files, downloading data, or modifying anything, require a clean working tree and fast-forward local `main` from GitHub:
+Run this preflight from the primary IDC checkout, where the local master template and logo are stored. The initial fetch must succeed. Pin the commit of `origin/main` and use the version of the helper from that same commit so the preflight works even when the primary checkout is on another branch:
 
 ```bash
-if [ -n "$(git status --porcelain)" ]; then
-    echo "Working tree is not clean; aborting before synchronization."
-    git status --short
-    exit 1
-fi
-
-if ! git switch main; then
-    echo "Could not switch to local main; aborting."
-    exit 1
-fi
-
-if ! git fetch --prune origin main; then
-    echo "Could not fetch origin/main; aborting rather than using stale local state."
-    exit 1
-fi
-
-if ! git merge --ff-only origin/main; then
-    echo "Local main cannot be fast-forwarded to origin/main; aborting for manual reconciliation."
-    exit 1
-fi
+git fetch --prune origin main || exit 1
+BASE=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}') || exit 1
+PREFLIGHT=$(git show "$BASE:scripts/prepare_monthly_update.py") || exit 1
+python3 - "$BASE" <<< "$PREFLIGHT"
 ```
 
-The order is mandatory: clean-tree check, switch to `main`, fetch, fast-forward, and only then the release-file check. If any preflight command fails, stop and report the failure. Never continue the pipeline from stale local state, and never reset, rebase, or force-update `main` automatically.
+The helper reads the release calendar in `America/Sao_Paulo`: on days 27–31 it selects the current month, on days 1–7 it selects the previous month, and otherwise it returns `outside_schedule`. It prints one JSON object. Handle the other possible results as follows:
 
-### 1. Select the release period
+- `already_published`: the exact official workbook is tracked in the fetched commit. Stop without creating a worktree, downloading data, or changing reports.
+- `branch_exists`: the update branch already exists locally or on GitHub. Check the existing branch and PR status and report it. Resume the existing publication only if it was previously verified and needs a push or PR. Never reset or overwrite the branch.
+- `ready`: set `PERIOD` to the returned `period` and run **all remaining commands** in the returned absolute `worktree` directory. It starts detached at the fetched commit, with a private index and copies of `template.tex` and `logo.png`. The helper checks that this new worktree is clean after copying the templates.
 
-```bash
-PERIOD=$(python3 - <<'PY'
-from datetime import date
+The primary checkout may contain edits, staged changes, or untracked files. The preflight never switches its branch or touches those files, and it does not move local `main`. Do not use `stash`, `git clean`, or a reset to prepare either checkout. A failed fetch or preflight is an error; stop and report it rather than running in the primary checkout or from a stale commit.
 
-today = date.today()
-current = today.strftime("%Y%m")
-if today.month == 1:
-    previous = f"{today.year - 1}12"
-else:
-    previous = f"{today.year}{today.month - 1:02d}"
-
-print(previous if today.day <= 7 else current)
-PY
-)
-printf 'Scheduled release period: %s\n' "$PERIOD"
-```
+The worktrees live under the ignored `outputs/report/.idc-runs/` directory. Each attempt gets a new directory, so an interrupted attempt's files cannot affect a retry. After HTTP 404, an unused worktree may be removed with `git worktree remove "$WORKTREE"` if it has no artifacts to retain. Preserve worktrees with intermediate or reviewed local artifacts for inspection, and include the worktree path in the run summary. In particular, the filled TeX, editable DOCX and revision audit stay there after publication.
 
 ### 2. Ensure the Python environment exists
 
@@ -474,6 +430,12 @@ Review the appendix like the report: render every PDF and DOCX page and inspect 
 
 ### 6. Commit
 
+After all verification passes, create the release branch **inside the isolated worktree**. If the branch was created by another attempt in the meantime, stop and inspect that attempt.
+
+```bash
+git switch -c "idc-update-${PERIOD}" || exit 1
+```
+
 Stage exactly these files — do **not** use `git add .` as it may pick up unintended artefacts:
 
 ```bash
@@ -573,6 +535,7 @@ Tests that require local report sources or assets explicitly skip when those fil
 ```
 IDC/
 ├── main.py                          # Full pipeline orchestrator (one command)
+├── scripts/prepare_monthly_update.py # Clean worktree based on the fetched remote main
 ├── requirements.txt                 # pandas, openpyxl, matplotlib, numpy, python-docx
 ├── src/
 │   ├── build_report_docx.py         # Filled IDC LaTeX report → editable DOCX
@@ -626,8 +589,8 @@ IDC/
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Working tree is dirty before the preflight | Another task or the user has uncommitted changes | Stop and report `git status --short`; do not switch branches or modify files |
-| Fetch fails or local `main` cannot fast-forward to `origin/main` | Network/authentication failure or divergent local history | Stop and report the exact failure; never continue from stale state or reset/rebase automatically |
+| A new isolated worktree is dirty before the pipeline starts | Checkout or template setup produced unexpected files | Stop and inspect the isolated path reported by the helper |
+| Fetch from `origin` fails | Network or authentication failure | Stop and report the exact failure; never use a stale base |
 | HTTP 404 on download | Scheduled BCB release not yet published | Stop without modifying files and retry the same period on the next scheduled run |
 | `python3 -m src.scr_data refresh` fails | Network failure, BCB server error, or a ZIP that stays truncated after retries | Report it and continue; the low-income IDC is then unavailable if the aggregates do not cover the reference month. Retry on the next scheduled run of the cycle |
 | `low_income_status.json` has `bloqueio` | SCR.data national I or Q differs from the official series by more than 0.75 p.p. | Do not publish the low-income index; inspect `conciliacao` in the JSON, run the refresh again, and report the numbers |
