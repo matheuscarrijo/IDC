@@ -52,6 +52,7 @@ The editable appendix also requires the `pandoc` executable on `PATH`, to conver
 Run this preflight from the primary IDC checkout, where the local master template and logo are stored. The initial fetch must succeed. Pin the commit of `origin/main` and use the version of the helper from that same commit so the preflight works even when the primary checkout is on another branch:
 
 ```bash
+PRIMARY_CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
 git fetch --prune origin main || exit 1
 BASE=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}') || exit 1
 PREFLIGHT=$(git show "${BASE}:scripts/prepare_monthly_update.py") || exit 1
@@ -62,38 +63,36 @@ The helper reads the release calendar in `America/Sao_Paulo`: on days 27–31 it
 
 - `already_published`: the exact official workbook is tracked in the fetched commit. Stop without creating a worktree, downloading data, or changing reports.
 - `branch_exists`: the update branch already exists locally or on GitHub. Check the existing branch and PR status and report it. Resume the existing publication only if it was previously verified and needs a push or PR. Never reset or overwrite the branch.
-- `ready`: set `PERIOD` to the returned `period` and run **all remaining commands** in the returned absolute `worktree` directory. It starts detached at the fetched commit, with a private index and copies of `template.tex` and `logo.png`. The helper checks that this new worktree is clean after copying the templates.
+- `ready`: set `PERIOD` and `WORKTREE` to the returned `period` and `worktree`, keep the preflight shell variables, and change to the absolute `WORKTREE` directory for **all remaining pipeline work**. It starts detached at the fetched commit, with a private index and copies of `template.tex` and `logo.png`. The helper checks that this new worktree is clean after copying the templates.
 
 The primary checkout may contain edits, staged changes, or untracked files. The preflight never switches its branch or touches those files, and it does not move local `main`. Do not use `stash`, `git clean`, or a reset to prepare either checkout. A failed fetch or preflight is an error; stop and report it rather than running in the primary checkout or from a stale commit.
 
-The worktrees live under the ignored `outputs/report/.idc-runs/` directory. Each attempt gets a new directory, so an interrupted attempt's files cannot affect a retry. After HTTP 404, an unused worktree may be removed with `git worktree remove "$WORKTREE"` if it has no artifacts to retain. Preserve worktrees with intermediate or reviewed local artifacts for inspection, and include the worktree path in the run summary. In particular, the filled TeX, editable DOCX and revision audit stay there after publication.
+The worktrees live under the ignored `outputs/report/.idc-runs/` directory. Each attempt gets a new directory, so an interrupted attempt's files cannot affect a retry. After HTTP 404, step 1 automatically removes the current run's unused worktree if it still matches the freshly fetched commit and has no artifacts besides unchanged copies of the two template files. Preserve worktrees with intermediate or reviewed local artifacts for inspection, and include the worktree path in the run summary. In particular, the filled TeX, editable DOCX and revision audit stay there after publication.
 
-### 2. Ensure the Python environment exists
+### 1. Download the BCB release
 
-```bash
-if [ ! -d ".venv" ]; then
-    uv venv
-fi
-uv pip install -r requirements.txt
-source .venv/bin/activate
-```
-
-### 3. Download the BCB release
+Both downloaders use Python's standard library. Run this before creating the virtual environment so a 404 leaves no environment to clean up.
 
 ```bash
-TABLE="data/raw/${PERIOD}/${PERIOD}_Tabelas_de_estatisticas_monetarias_e_de_credito.xlsx"
-if [ -f "$TABLE" ]; then
-    echo "Release cycle already completed: $PERIOD"
+set -o pipefail
+export PYTHONDONTWRITEBYTECODE=1
+DOWNLOAD_LOG=$(mktemp) || exit 1
+
+finish_unavailable() {
+    rm -f "$DOWNLOAD_LOG"
+    echo "Release not available yet: $PERIOD"
+    # Run from the primary checkout so the current directory is not removed.
+    (
+        cd "$PRIMARY_CHECKOUT" &&
+        python3 - "$BASE" --discard-unused "$WORKTREE" <<< "$PREFLIGHT"
+    ) || echo "Could not remove the unused worktree: $WORKTREE" >&2
     exit 0
-fi
+}
 
-DOWNLOAD_LOG=$(mktemp)
 if python3 -m src.download_bcb_release "$PERIOD" 2>&1 | tee "$DOWNLOAD_LOG"; then
     rm -f "$DOWNLOAD_LOG"
 elif grep -q "HTTP 404" "$DOWNLOAD_LOG"; then
-    rm -f "$DOWNLOAD_LOG"
-    echo "Release not available yet: $PERIOD"
-    exit 0
+    finish_unavailable
 else
     echo "Direct BCB download failed; trying the GitHub Actions bridge."
     if ! gh auth status >/dev/null 2>&1; then
@@ -105,9 +104,7 @@ else
     if python3 -m src.download_bcb_via_github "$PERIOD" 2>&1 | tee -a "$DOWNLOAD_LOG"; then
         rm -f "$DOWNLOAD_LOG"
     elif grep -q "HTTP 404" "$DOWNLOAD_LOG"; then
-        rm -f "$DOWNLOAD_LOG"
-        echo "Release not available yet: $PERIOD"
-        exit 0
+        finish_unavailable
     else
         rm -f "$DOWNLOAD_LOG"
         echo "Both direct and GitHub Actions downloads failed for a non-404 reason."
@@ -122,13 +119,25 @@ This downloads two files into `data/raw/$PERIOD/`:
 - `${PERIOD}_Tabelas_de_estatisticas_monetarias_e_de_credito.xlsx`
 - `${PERIOD}_Texto_de_estatisticas_monetarias_e_de_credito.pdf`
 
-**If a download fails with HTTP 404:** the BCB has not yet published that nominal release. Do not proceed; report that it is unavailable and retry the same period on the next scheduled run or check manually at `https://www.bcb.gov.br/estatisticas/estatisticasmonetariascredito`.
+**If a download fails with HTTP 404:** report that the release is unavailable and retry the same period on the next scheduled run. Record whether the unused worktree was discarded or retained. The cleanup preserves the worktree if it contains any changed, untracked, or ignored file other than the two unchanged template copies. This includes an XLSX successfully downloaded before the PDF returned 404.
 
 **If the direct downloader cannot reach the BCB for a non-404 network reason:** use `python3 -m src.download_bcb_via_github PERIOD`. This dispatches `.github/workflows/fetch-bcb-release.yml` on `main`, downloads the untouched official files on a GitHub-hosted runner, validates their XLSX/PDF signatures, and copies the workflow artifact into `data/raw/PERIOD/`. The bridge requires an authenticated `gh` session and the workflow must already exist on the selected GitHub ref. It must not be used to reinterpret an actual HTTP 404 as a network failure.
 
-**If files already exist** (re-run scenario): the release cycle is complete, so stop without modifying files, rebuilding outputs, or creating another branch/PR. Use `--overwrite` only for a deliberate manual recovery outside the scheduled task.
+When manually resuming an isolated run, verify any existing local downloads before reusing them. Only the workbook tracked in the fetched `main` counts as a published cycle. Use `--overwrite` only for a deliberate manual recovery outside the scheduled task.
 
-### 3a. Audit revisions between BCB releases
+### 2. Ensure the Python environment exists
+
+```bash
+if [ ! -d ".venv" ]; then
+    uv venv
+fi
+uv pip install -r requirements.txt
+source .venv/bin/activate
+```
+
+### 3. Audit and refresh source data
+
+#### 3a. Audit revisions between BCB releases
 
 Before rebuilding the index, compare the new workbook with the immediately preceding
 release already stored in `data/raw/`. The comparator distinguishes changes inside
@@ -223,7 +232,7 @@ technical audit. If the decision is not material, omit the section entirely; the
 methodological note under `Notas` explains that the published series still incorporates
 every revision.
 
-### 3b. Refresh the SCR.data aggregates
+#### 3b. Refresh the SCR.data aggregates
 
 The IDC for the low-income population and the statistical appendix use the BCB's SCR.data (aggregated credit operations; ODbL license). The command downloads only the yearly ZIPs whose `Last-Modified` changed, validates each download (body length, ZIP central directory, CRC of every month) and rewrites `data/processed/scr/`:
 
@@ -591,7 +600,7 @@ IDC/
 |---|---|---|
 | A new isolated worktree is dirty before the pipeline starts | Checkout or template setup produced unexpected files | Stop and inspect the isolated path reported by the helper |
 | Fetch from `origin` fails | Network or authentication failure | Stop and report the exact failure; never use a stale base |
-| HTTP 404 on download | Scheduled BCB release not yet published | Stop without modifying files and retry the same period on the next scheduled run |
+| HTTP 404 on download | A scheduled BCB release file is unavailable | Discard the unused worktree if safe and retry the same period on the next scheduled run |
 | `python3 -m src.scr_data refresh` fails | Network failure, BCB server error, or a ZIP that stays truncated after retries | Report it and continue; the low-income IDC is then unavailable if the aggregates do not cover the reference month. Retry on the next scheduled run of the cycle |
 | `low_income_status.json` has `bloqueio` | SCR.data national I or Q differs from the official series by more than 0.75 p.p. | Do not publish the low-income index; inspect `conciliacao` in the JSON, run the refresh again, and report the numbers |
 | `fill_report` says `o relatório trata de X, mas os dados processados terminam em Y`, `os dados processados são da divulgação …` or `release.json ausente` | The processed data belong to another release than the report (for example the report of an older period after `main.py` ran for a newer one) | Run `python3 main.py` with the release of the report, or fill the report of the current period; never edit the month by hand |
